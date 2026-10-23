@@ -391,6 +391,24 @@ public class CacheControllerImpl implements CacheController {
         LOGGER.debug("Restored file on disk ({} to {})", artifact.getFileName(), restorationPath);
     }
 
+    /**
+     * The cached directory artifact is restored on disk to the project's compile output directory, where the reactor
+     * looks for the classes of a module that was not packaged.
+     */
+    private boolean restoresOutputDirectory(final MavenProject project, String filePath) {
+        if (filePath == null
+                || !cacheConfig.isRestoreOnDiskArtifacts()
+                || !MavenProjectInput.isRestoreOnDiskArtifacts(project)) {
+            return false;
+        }
+        Path restorationPath =
+                project.getBasedir().toPath().resolve(filePath).toAbsolutePath().normalize();
+        Path outputDirectory = Paths.get(project.getBuild().getOutputDirectory())
+                .toAbsolutePath()
+                .normalize();
+        return restorationPath.equals(outputDirectory);
+    }
+
     private boolean isPathInsideProject(final MavenProject project, Path path) {
         Path restorationPath = path.toAbsolutePath().normalize();
         return restorationPath.startsWith(project.getBasedir().toPath());
@@ -484,6 +502,16 @@ public class CacheControllerImpl implements CacheController {
                 // need to include package lifecycle to save build info for incremental builds
                 if (!project.hasLifecyclePhase("package")) {
                     project.addLifecyclePhase("package");
+                }
+            } else if (restoredProjectArtifact != null
+                    && restoresOutputDirectory(project, build.getArtifact().getFilePath())) {
+                // A build that ended before package restored the compile output directory. The reactor resolves an
+                // unpackaged module to its output directory only when the compile phase ran in this session; the
+                // skipped compile mojo never registered it, so downstream modules fell back to an older artifact from
+                // the local repository. The directory must be on disk for them, even with lazy restore.
+                restoredProjectArtifact.getFile();
+                if (!project.hasLifecyclePhase("compile")) {
+                    project.addLifecyclePhase("compile");
                 }
             }
             restoredAttachedArtifacts.forEach(project::addAttachedArtifact);
